@@ -186,6 +186,7 @@ else:
         jml_belum_lunas = len(df_filtered[cond_blm_lunas])
 
         total_sdh_tl = len(df_filtered[cond_sdh_tl])
+        total_blm_tl = len(df_filtered[cond_blm_tl])
         jml_lunas_sdh_tl = len(df_filtered[cond_lunas & cond_sdh_tl])
         
         coverage_rate = (total_sdh_tl / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
@@ -197,12 +198,14 @@ else:
         jml_blm_lunas_blm_tl = len(df_filtered[cond_blm_lunas & cond_blm_tl])
     else:
         cond_lunas = pd.Series([False] * len(df_filtered), index=df_filtered.index)
-        jml_lunas = jml_belum_lunas = total_sdh_tl = 0
+        jml_lunas = jml_belum_lunas = total_sdh_tl = total_blm_tl = 0
         conversion_rate = coverage_rate = efektivitas_tl = 0.0
         jml_lunas_blm_tl = jml_blm_lunas_sdh_tl = jml_blm_lunas_blm_tl = jml_lunas_sdh_tl = 0
 
     persen_lunas = (jml_lunas / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
     persen_belum_lunas = (jml_belum_lunas / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
+    persen_sdh_tl = (total_sdh_tl / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
+    persen_blm_tl = (total_blm_tl / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
 
     # Perhitungan Nominal Potensi & Nominal Sudah Terkutip (Lunas)
     if 'nominal_potensi' in df_filtered.columns:
@@ -218,11 +221,13 @@ else:
 
     st.subheader(f"📊 Ringkasan Indikator Utama ({selected_cabang})")
     
-    c1, c2, c3, c4 = st.columns(4)
+    c1, c2, c3, c4, c5, c6 = st.columns(6)
     c1.metric("Total Kendaraan", f"{total_kendaraan:,} Unit")
-    c2.metric("Conversion Rate", f"{conversion_rate:.1f}%")
-    c3.metric("Coverage Rate", f"{coverage_rate:.1f}%")
-    c4.metric("Efektivitas TL", f"{efektivitas_tl:.1f}%") 
+    c2.metric("Sudah di TL", f"{total_sdh_tl:,} Unit", f"{persen_sdh_tl:.1f}%")
+    c3.metric("Belum di TL", f"{total_blm_tl:,} Unit", f"{persen_blm_tl:.1f}%", delta_color="inverse")
+    c4.metric("Conversion Rate", f"{conversion_rate:.1f}%")
+    c5.metric("Coverage Rate", f"{coverage_rate:.1f}%")
+    c6.metric("Efektivitas TL", f"{efektivitas_tl:.1f}%") 
 
     # Tambahan Baris Indikator Nominal Potensi & Sudah Terkutip
     p1, p2, p3 = st.columns(3)
