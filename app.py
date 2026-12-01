@@ -2,68 +2,103 @@ import streamlit as st
 import pandas as pd
 import plotly.express as px
 import glob
+import re
 import io
 
 # ---------------------------------------------------
 # 1. KONFIGURASI HALAMAN & TAMPILAN
 # ---------------------------------------------------
 st.set_page_config(
-    page_title="Dashboard Analisis Tunggakan GASPOLL",
-    page_icon="🚗",
+    page_title="Dashboard Target Operasi & Potensi Terkutip",
+    page_icon="📍",
     layout="wide"
 )
 
 # ---------------------------------------------------
-# 2. PEMUATAN DATA AMAN DENGAN KOMPRESI MEMORI (ANTI-CRASH)
+# 2. FUNGSI EKSTRAKSI WILAYAH & PEMUATAN DATA AMAN
 # ---------------------------------------------------
+def extract_gampong_desa(address):
+    if pd.isna(address):
+        return 'UNKNOWN'
+    match = re.search(
+        r'(?:KEL\.?|DESA|GAMPONG|GP\.?|DSN\.?|DUSUN)\s+([A-Z\s]+?)(?=\s+KEC|\s+KAB|\s+KOTA|$)',
+        str(address).upper()
+    )
+    return match.group(1).strip() if match else 'UNKNOWN'
+
+def extract_kecamatan(address):
+    if pd.isna(address):
+        return 'TIDAK DIKETAHUI'
+    match = re.search(
+        r'(?:KEC\.?|KECAMATAN)\s+([A-Z\s]+?)(?=\s+KAB|\s+KOTA|$)',
+        str(address).upper()
+    )
+    return match.group(1).strip() if match else 'TIDAK DIKETAHUI'
+
 @st.cache_data(ttl=600)
 def load_and_combine_data():
     file_list = glob.glob("*.csv")
     file_list = [
-        f for f in file_list 
-        if "Kode Plat" not in f 
-        and "Query result" not in f 
+        f for f in file_list
+        if "Kode Plat" not in f
+        and "Query result" not in f
         and "filtered" not in f
     ]
-    
+
     if not file_list:
         return pd.DataFrame()
-        
+
     df_list = []
     for file in file_list:
         try:
-            # Membaca dengan engine C yang hemat memori
             df_temp = pd.read_csv(file, sep=";", on_bad_lines='skip', low_memory=True)
             if df_temp.shape[1] <= 1:
                 df_temp = pd.read_csv(file, sep=",", on_bad_lines='skip', low_memory=True)
-                
-            # OPTIMASI MEMORI EKSTREM: 
-            # Ubah tipe data teks menjadi kategori untuk memangkas penggunaan RAM hingga 70%
-            for col in df_temp.select_dtypes(include=['object']).columns:
-                num_unique = df_temp[col].nunique()
-                num_total = len(df_temp[col])
-                if num_total > 0 and (num_unique / num_total) < 0.5:
-                    df_temp[col] = df_temp[col].astype('category')
-                    
             df_list.append(df_temp)
         except Exception as e:
             st.warning(f"⚠️ Gagal membaca file {file}: {e}")
-            
+
     if df_list:
         df_combined = pd.concat(df_list, ignore_index=True)
-        
-        rename_dict = {}
+
+        # Standarisasi nama kolom Samsat
         if 'samsat_asal_nama' in df_combined.columns and 'nama_samsat' not in df_combined.columns:
-            rename_dict['samsat_asal_nama'] = 'nama_samsat'
-        if 'status_nomor_hp_valid' in df_combined.columns and 'flag_nomor_hp_valid' not in df_combined.columns:
-            rename_dict['status_nomor_hp_valid'] = 'flag_nomor_hp_valid'
-            
-        if rename_dict:
-            df_combined = df_combined.rename(columns=rename_dict)
-            
+            df_combined = df_combined.rename(columns={'samsat_asal_nama': 'nama_samsat'})
+
+        # Ekstraksi Gampong / Desa dari alamat pemilik
+        if 'alamat_pemilik_terakhir' in df_combined.columns:
+            df_combined['Desa_Kelurahan'] = df_combined['alamat_pemilik_terakhir'].apply(extract_gampong_desa)
+        else:
+            df_combined['Desa_Kelurahan'] = 'UNKNOWN'
+
+        # Rapikan kolom Kecamatan (ambil dari alamat jika kolom alamat_kecamatan berisi '-')
+        if 'alamat_kecamatan' in df_combined.columns:
+            kec_clean = df_combined['alamat_kecamatan'].fillna('').astype(str).str.strip().str.upper()
+            mask_kosong = kec_clean.isin(['', '-', "'-", 'NAN', 'NONE', 'TIDAK DIKETAHUI'])
+            if 'alamat_pemilik_terakhir' in df_combined.columns:
+                kec_ekstrak = df_combined['alamat_pemilik_terakhir'].apply(extract_kecamatan)
+                df_combined['Kecamatan_Fix'] = kec_clean.where(~mask_kosong, kec_ekstrak)
+            else:
+                df_combined['Kecamatan_Fix'] = kec_clean.replace({'': 'TIDAK DIKETAHUI', '-': 'TIDAK DIKETAHUI', "'-": 'TIDAK DIKETAHUI'})
+        elif 'alamat_pemilik_terakhir' in df_combined.columns:
+            df_combined['Kecamatan_Fix'] = df_combined['alamat_pemilik_terakhir'].apply(extract_kecamatan)
+        else:
+            df_combined['Kecamatan_Fix'] = 'TIDAK DIKETAHUI'
+
+        # Rapikan No. Polisi
+        if 'no_polisi' in df_combined.columns:
+            df_combined['no_polisi'] = df_combined['no_polisi'].fillna('').astype(str).str.strip().str.upper()
+
+        # Konversi nominal_potensi (satuan ribuan di CSV dikalikan 1.000 menjadi Rupiah penuh)
+        if 'nominal_potensi' in df_combined.columns:
+            nom_raw = pd.to_numeric(df_combined['nominal_potensi'], errors='coerce').fillna(0)
+            # Jika nilai rata-rata < 10.000, berarti satuan dalam ribuan (misal 43.0 = Rp 43.000)
+            df_combined['nominal_rupiah'] = nom_raw * 1000 if nom_raw.median() < 10000 else nom_raw
+        else:
+            df_combined['nominal_rupiah'] = 0.0
+
         return df_combined
-    else:
-        return pd.DataFrame()
+    return pd.DataFrame()
 
 df = load_and_combine_data()
 
@@ -72,265 +107,293 @@ df = load_and_combine_data()
 # ---------------------------------------------------
 col_logo, col_title = st.columns([1, 8])
 with col_logo:
-    st.markdown("<h1>🚗</h1>", unsafe_allow_html=True)
+    st.markdown("<h1>📍</h1>", unsafe_allow_html=True)
 with col_title:
-    st.title("Dashboard Analisis GASPOLL — ACEH")
+    st.title("Dashboard Target Operasi, Potensi & Kutipan per Gampong")
+    st.markdown("Filter berdasarkan **Kantor Samsat**, **Kecamatan**, **Desa/Gampong**, dan **Nomor Polisi (Nopol)**.")
 
 st.markdown("---")
 
 # ---------------------------------------------------
-# 4. PANEL FILTER SIDEBAR
+# 4. PANEL FILTER SIDEBAR (SAMSAT, KECAMATAN, DESA, NOPOL)
 # ---------------------------------------------------
 if df.empty:
-    st.error("⚠️ Data CSV tidak ditemukan atau gagal dibaca. Pastikan file CSV ada di folder yang sama dengan app.py.")
+    st.error("⚠️ Data CSV tidak ditemukan atau gagal dibaca. Pastikan file CSV berada di folder yang sama dengan app.py.")
 else:
-    st.sidebar.header("🔍 Filter Data Utama")
-    
-    # 1. Filter Cabang
-    if 'nama_cabang' in df.columns:
-        val_cabang = ["Semua Cabang / Wilayah"] + sorted([str(x) for x in df['nama_cabang'].dropna().unique()])
-        selected_cabang = st.sidebar.selectbox("Pilih Cabang / Wilayah:", val_cabang)
-    else:
-        selected_cabang = "Semua Cabang / Wilayah"
+    st.sidebar.header("🔍 Filter Wilayah & Nopol")
 
-    # 2. Filter Samsat
-    if 'nama_samsat' in df.columns:
-        if selected_cabang != "Semua Cabang / Wilayah" and 'nama_cabang' in df.columns:
-            df_sub = df[df['nama_cabang'] == selected_cabang]
-            val_samsat = ["Semua Samsat"] + sorted([str(x) for x in df_sub['nama_samsat'].dropna().unique()])
-        else:
-            val_samsat = ["Semua Samsat"] + sorted([str(x) for x in df['nama_samsat'].dropna().unique()])
-        selected_samsat = st.sidebar.selectbox("Samsat:", val_samsat)
+    hanya_gampong_valid = st.sidebar.checkbox("Sembunyikan Alamat Tanpa Gampong (UNKNOWN)", value=True)
+
+    df_step = df.copy()
+    if hanya_gampong_valid:
+        df_step = df_step[df_step['Desa_Kelurahan'] != 'UNKNOWN']
+
+    # 1. Filter Kantor Samsat
+    if 'nama_samsat' in df_step.columns:
+        val_samsat = ["Semua Samsat"] + sorted([str(x) for x in df_step['nama_samsat'].dropna().unique()])
+        selected_samsat = st.sidebar.selectbox("1. Kantor Samsat:", val_samsat)
+        if selected_samsat != "Semua Samsat":
+            df_step = df_step[df_step['nama_samsat'] == selected_samsat]
     else:
         selected_samsat = "Semua Samsat"
 
-    # 3. Filter Jenis Pemilik
-    if 'pemilik_jenis' in df.columns:
-        val_pemilik = ["Semua Jenis Pemilik"] + sorted([str(x) for x in df['pemilik_jenis'].dropna().unique()])
-        selected_pemilik = st.sidebar.selectbox("Jenis Pemilik:", val_pemilik)
-    else:
-        selected_pemilik = "Semua Jenis Pemilik"
+    # 2. Filter Lokasi Kecamatan
+    val_kec = ["Semua Kecamatan"] + sorted([str(x) for x in df_step['Kecamatan_Fix'].dropna().unique()])
+    selected_kec = st.sidebar.selectbox("2. Lokasi Kecamatan:", val_kec)
+    if selected_kec != "Semua Kecamatan":
+        df_step = df_step[df_step['Kecamatan_Fix'] == selected_kec]
 
-    # 4. Filter Nama Pemilik / Instansi
-    col_perusahaan = 'nama_pemilik_terakhir' if 'nama_pemilik_terakhir' in df.columns else 'nama_instansi' if 'nama_instansi' in df.columns else None
-    if col_perusahaan:
-        val_nama = ["Semua Nama Pemilik"] + sorted([str(x) for x in df[col_perusahaan].dropna().unique()])
-        selected_nama = st.sidebar.selectbox("Nama Pemilik / Instansi:", val_nama)
-    else:
-        selected_nama = "Semua Nama Pemilik"
+    # 3. Filter Lokasi Desa / Gampong
+    val_desa = ["Semua Desa / Gampong"] + sorted([str(x) for x in df_step['Desa_Kelurahan'].dropna().unique()])
+    selected_desa = st.sidebar.selectbox("3. Lokasi Desa / Gampong:", val_desa)
+    if selected_desa != "Semua Desa / Gampong":
+        df_step = df_step[df_step['Desa_Kelurahan'] == selected_desa]
 
-    # 5. Filter Status Pembayaran
-    if 'status_bayar' in df.columns:
-        val_bayar = ["Semua Status Bayar"] + sorted([str(x) for x in df['status_bayar'].dropna().unique()])
-        selected_bayar = st.sidebar.selectbox("Status Pembayaran:", val_bayar)
-    else:
-        selected_bayar = "Semua Status Bayar"
+    # 4. Filter Daftar Nomor Polisi (Nopol)
+    st.sidebar.markdown("---")
+    st.sidebar.subheader("🚘 Filter Nomor Polisi (Nopol)")
+    if 'no_polisi' in df_step.columns:
+        daftar_nopol_tersedia = sorted([x for x in df_step['no_polisi'].unique() if x != ''])
+        selected_nopol = st.sidebar.multiselect(
+            "Pilih Satu / Beberapa Nopol:",
+            options=daftar_nopol_tersedia,
+            placeholder="Pilih dari daftar Nopol..."
+        )
+        cari_nopol_teks = st.sidebar.text_input("Atau Ketik Sebagian Nopol (Contoh: BL 4119):")
 
-    # 6. Filter Status Tindak Lanjut
-    if 'status_tindak_lanjut' in df.columns:
-        val_tl = ["Semua Status TL"] + sorted([str(x) for x in df['status_tindak_lanjut'].dropna().unique()])
-        selected_tl = st.sidebar.selectbox("Status Tindak Lanjut:", val_tl)
+        if selected_nopol:
+            df_step = df_step[df_step['no_polisi'].isin(selected_nopol)]
+        if cari_nopol_teks:
+            df_step = df_step[df_step['no_polisi'].str.contains(cari_nopol_teks.upper().strip(), case=False, na=False)]
     else:
-        selected_tl = "Semua Status TL"
+        selected_nopol = []
 
-    # 7. Filter Masa Tunggakan
-    if 'kelompok_selisih_hari_tunggakan' in df.columns:
-        val_tunggakan = ["Semua Kelompok"] + sorted([str(x) for x in df['kelompok_selisih_hari_tunggakan'].dropna().unique()])
-        selected_tunggakan = st.sidebar.selectbox("Masa Tunggakan:", val_tunggakan)
-    else:
-        selected_tunggakan = "Semua Kelompok"
-
-    # 8. Pencarian Teks
-    cari_kata = st.sidebar.text_input("Cari Plat / Nama:")
+    df_filtered = df_step.copy()
 
     # ---------------------------------------------------
-    # 5. TERAPKAN FILTER
-    # ---------------------------------------------------
-    df_filtered = df.copy()
-    
-    if selected_cabang != "Semua Cabang / Wilayah" and 'nama_cabang' in df_filtered.columns:
-        df_filtered = df_filtered[df_filtered['nama_cabang'] == selected_cabang]
-    if selected_samsat != "Semua Samsat" and 'nama_samsat' in df_filtered.columns:
-        df_filtered = df_filtered[df_filtered['nama_samsat'] == selected_samsat]
-    if selected_pemilik != "Semua Jenis Pemilik" and 'pemilik_jenis' in df_filtered.columns:
-        df_filtered = df_filtered[df_filtered['pemilik_jenis'].astype(str) == selected_pemilik]
-    if selected_nama != "Semua Nama Pemilik" and col_perusahaan:
-        df_filtered = df_filtered[df_filtered[col_perusahaan].astype(str) == selected_nama]
-    if selected_bayar != "Semua Status Bayar" and 'status_bayar' in df_filtered.columns:
-        df_filtered = df_filtered[df_filtered['status_bayar'].astype(str) == selected_bayar]
-    if selected_tl != "Semua Status TL" and 'status_tindak_lanjut' in df_filtered.columns:
-        df_filtered = df_filtered[df_filtered['status_tindak_lanjut'].astype(str) == selected_tl]
-    if selected_tunggakan != "Semua Kelompok" and 'kelompok_selisih_hari_tunggakan' in df_filtered.columns:
-        df_filtered = df_filtered[df_filtered['kelompok_selisih_hari_tunggakan'] == selected_tunggakan]
-    if cari_kata:
-        cond_plat = df_filtered['no_polisi'].astype(str).str.contains(cari_kata, case=False, na=False) if 'no_polisi' in df_filtered.columns else False
-        cond_nama = df_filtered[col_perusahaan].astype(str).str.contains(cari_kata, case=False, na=False) if col_perusahaan else False
-        df_filtered = df_filtered[cond_plat | cond_nama]
-
-    # ---------------------------------------------------
-    # 6. RINGKASAN METRIK
+    # 5. KALKULASI POTENSI & POTENSI SUDAH TERKUTIP
     # ---------------------------------------------------
     total_kendaraan = len(df_filtered)
+    total_potensi_data = df_filtered['nominal_rupiah'].sum()
 
-    if 'status_bayar' in df_filtered.columns and 'status_tindak_lanjut' in df_filtered.columns:
+    if 'status_bayar' in df_filtered.columns:
         s_bayar = df_filtered['status_bayar'].astype(str).str.strip().str.upper()
-        s_tl = df_filtered['status_tindak_lanjut'].astype(str).str.strip().str.upper()
-
         cond_blm_lunas = s_bayar.str.contains('BELUM LUNAS|BELUM BAYAR|BLM BAYAR', na=False)
         cond_lunas = s_bayar.str.contains('LUNAS|SUDAH BAYAR|SDH BAYAR', na=False) & ~cond_blm_lunas
 
-        cond_sdh_tl = s_tl.str.contains('SUDAH DITINDAKLANJUTI|SUDAH DIKUNJUNGI|SUDAH TL|SDH TL', na=False)
-        cond_blm_tl = s_tl.str.contains('BELUM DITINDAKLANJUTI|BELUM DIKUNJUNGI|BELUM TL|BLM TL', na=False) & ~cond_sdh_tl
+        df_lunas = df_filtered[cond_lunas]
+        df_blm_lunas = df_filtered[cond_blm_lunas]
 
-        jml_lunas = len(df_filtered[cond_lunas])
-        jml_belum_lunas = len(df_filtered[cond_blm_lunas])
+        unit_terkutip = len(df_lunas)
+        unit_belum_terkutip = len(df_blm_lunas)
 
-        total_sdh_tl = len(df_filtered[cond_sdh_tl])
-        jml_lunas_sdh_tl = len(df_filtered[cond_lunas & cond_sdh_tl])
-        
-        coverage_rate = (total_sdh_tl / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
-        conversion_rate = (jml_lunas_sdh_tl / total_sdh_tl * 100) if total_sdh_tl > 0 else 0.0
-        efektivitas_tl = conversion_rate
-        
-        jml_lunas_blm_tl = len(df_filtered[cond_lunas & cond_blm_tl])
-        jml_blm_lunas_sdh_tl = len(df_filtered[cond_blm_lunas & cond_sdh_tl])
-        jml_blm_lunas_blm_tl = len(df_filtered[cond_blm_lunas & cond_blm_tl])
+        potensi_terkutip = df_lunas['nominal_rupiah'].sum()
+        potensi_belum_terkutip = df_blm_lunas['nominal_rupiah'].sum()
     else:
-        jml_lunas = jml_belum_lunas = total_sdh_tl = 0
-        conversion_rate = coverage_rate = efektivitas_tl = 0.0
-        jml_lunas_blm_tl = jml_blm_lunas_sdh_tl = jml_blm_lunas_blm_tl = jml_lunas_sdh_tl = 0
+        unit_terkutip = unit_belum_terkutip = 0
+        potensi_terkutip = potensi_belum_terkutip = 0.0
 
-    persen_lunas = (jml_lunas / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
-    persen_belum_lunas = (jml_belum_lunas / total_kendaraan * 100) if total_kendaraan > 0 else 0.0
+    persen_terkutip = (potensi_terkutip / total_potensi_data * 100) if total_potensi_data > 0 else 0.0
+    persen_sisa = (potensi_belum_terkutip / total_potensi_data * 100) if total_potensi_data > 0 else 0.0
 
-    st.subheader(f"📊 Ringkasan Indikator Utama ({selected_cabang})")
-    
-    c1, c2, c3, c4 = st.columns(4)
-    c1.metric("Total Kendaraan", f"{total_kendaraan:,} Unit")
-    c2.metric("Conversion Rate", f"{conversion_rate:.1f}%")
-    c3.metric("Coverage Rate", f"{coverage_rate:.1f}%")
-    c4.metric("Efektivitas TL", f"{efektivitas_tl:.1f}%") 
-
-    st.markdown("---")
-
-    st.subheader("📌 Analisis Pembayaran & Status Tindak Lanjut")
-    m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Kendaraan Lunas", f"{jml_lunas:,} Unit", f"{persen_lunas:.1f}%")
-    m2.metric("Kendaraan Belum Lunas", f"{jml_belum_lunas:,} Unit", f"{persen_belum_lunas:.1f}%", delta_color="inverse")
-    m3.metric("Lunas Sudah TL", f"{jml_lunas_sdh_tl:,} Unit") 
-    m4.metric("Lunas Belum TL", f"{jml_lunas_blm_tl:,} Unit")
-    m5.metric("Belum Lunas Sudah TL", f"{jml_blm_lunas_sdh_tl:,} Unit")
-
-    if jml_blm_lunas_blm_tl > 0:
-        st.warning(f"⚠️ **Beban Kerja:** Terdapat **{jml_blm_lunas_blm_tl:,} Unit** kendaraan belum lunas & belum ditindaklanjuti.")
-
-    st.markdown("---")
+    label_judul = selected_desa if selected_desa != "Semua Desa / Gampong" else (
+        selected_kec if selected_kec != "Semua Kecamatan" else selected_samsat
+    )
 
     # ---------------------------------------------------
-    # 7. MATRIKS DETAIL: GOLONGAN & JENIS PEMILIK
+    # 6. MATRIKS POTENSI MANUAL & POTENSI SUDAH TERKUTIP
     # ---------------------------------------------------
-    st.subheader("📋 Matriks Detail: Golongan & Jenis Pemilik")
-    
-    col_m1, col_m2 = st.columns(2)
-    
-    with col_m1:
-        st.markdown("##### Ringkasan Berdasarkan Jenis Golongan")
-        gol_col = 'kode_golongan_deskripsi' if 'kode_golongan_deskripsi' in df_filtered.columns else 'kode_golongan' if 'kode_golongan' in df_filtered.columns else None
-        if not df_filtered.empty and gol_col:
-            df_gol = df_filtered[gol_col].value_counts().reset_index()
-            df_gol.columns = ['Golongan', 'Jumlah Unit']
-            st.dataframe(df_gol, use_container_width=True, hide_index=True)
-        else:
-            st.info("Data golongan tidak tersedia.")
-            
-    with col_m2:
-        st.markdown("##### Ringkasan Berdasarkan Jenis Pemilik")
-        if not df_filtered.empty and 'pemilik_jenis' in df_filtered.columns:
-            df_pemilik = df_filtered['pemilik_jenis'].value_counts().reset_index()
-            df_pemilik.columns = ['Jenis Pemilik', 'Jumlah Unit']
-            st.dataframe(df_pemilik, use_container_width=True, hide_index=True)
-        else:
-            st.info("Data jenis pemilik tidak tersedia.")
+    st.subheader(f"💰 Matriks Potensi & Realisasi Terkutip — {label_judul}")
 
-    st.markdown("---")
-
-    # ---------------------------------------------------
-    # 8. VISUALISASI GRAFIK
-    # ---------------------------------------------------
-    st.subheader("📈 Visualisasi Grafik Analisis")
-    
-    row1_col1, row1_col2 = st.columns(2)
-
-    with row1_col1:
-        st.markdown("##### Status Pembayaran vs Tindak Lanjut")
-        if not df_filtered.empty and 'status_bayar' in df_filtered.columns and 'status_tindak_lanjut' in df_filtered.columns:
-            df_grouped = df_filtered.groupby(['status_bayar', 'status_tindak_lanjut']).size().reset_index(name='Jumlah')
-            fig_grouped = px.bar(
-                df_grouped, 
-                x='status_bayar', 
-                y='Jumlah', 
-                color='status_tindak_lanjut',
-                barmode='group',
-                text='Jumlah',
-                color_discrete_sequence=px.colors.qualitative.Set2
+    # Input Manual Target Potensi (Opsional untuk pembandingan target lapangan)
+    with st.expander("⚙️ Pengaturan Input Target Potensi Manual (Klik untuk mengisi/ubah target manual)", expanded=True):
+        col_in1, col_in2 = st.columns([2, 3])
+        with col_in1:
+            target_manual = st.number_input(
+                "Input Target Potensi Manual (Rp):",
+                min_value=0.0,
+                value=float(total_potensi_data),
+                step=100000.0,
+                format="%.0f",
+                help="Secara otomatis terisi sesuai total potensi data terfilter. Ubah angka ini jika Anda memiliki target manual tersendiri."
             )
-            fig_grouped.update_traces(textposition='outside')
-            st.plotly_chart(fig_grouped, use_container_width=True)
-        else:
-            st.info("Data tidak mencukupi untuk bagan ini.")
-
-    with row1_col2:
-        st.markdown("##### Top 10 Samsat Terbanyak")
-        if not df_filtered.empty and 'nama_samsat' in df_filtered.columns:
-            samsat_counts = df_filtered['nama_samsat'].value_counts().head(10).reset_index()
-            samsat_counts.columns = ['Samsat', 'Jumlah']
-            fig_samsat = px.bar(
-                samsat_counts, 
-                x='Jumlah', 
-                y='Samsat', 
-                orientation='h', 
-                color='Jumlah', 
-                color_continuous_scale='Blues',
-                text='Jumlah'
+        with col_in2:
+            persen_capaian_manual = (potensi_terkutip / target_manual * 100) if target_manual > 0 else 0.0
+            selisih_target_manual = target_manual - potensi_terkutip
+            st.info(
+                f"📌 **Evaluasi Target Manual:** Dari target manual sebesar **Rp {target_manual:,.0f}**, "
+                f"potensi yang sudah terkutip mencapai **Rp {potensi_terkutip:,.0f}** (**{persen_capaian_manual:.2f}%**). "
+                f"Sisa target yang perlu dikejar: **Rp {max(selisih_target_manual, 0):,.0f}**."
             )
-            fig_samsat.update_layout(yaxis={'categoryorder':'total ascending'})
-            st.plotly_chart(fig_samsat, use_container_width=True)
-        else:
-            st.info("Kolom nama_samsat tidak ditemukan.")
 
-    st.markdown("---")
+    # Kartu Metrik Utama (4 Kolom)
+    m1, m2, m3, m4 = st.columns(4)
+    m1.metric(
+        "Total Potensi (Data)",
+        f"Rp {total_potensi_data:,.0f}",
+        f"{total_kendaraan:,} Unit"
+    )
+    m2.metric(
+        "Potensi Sudah Terkutip (Lunas)",
+        f"Rp {potensi_terkutip:,.0f}",
+        f"{persen_terkutip:.2f}% ({unit_terkutip:,} Unit)"
+    )
+    m3.metric(
+        "Sisa Potensi Belum Terkutip",
+        f"Rp {potensi_belum_terkutip:,.0f}",
+        f"{persen_sisa:.2f}% ({unit_belum_terkutip:,} Unit)",
+        delta_color="inverse"
+    )
+    m4.metric(
+        "Capaian vs Target Manual",
+        f"{persen_capaian_manual:.2f}%",
+        f"Target: Rp {target_manual:,.0f}"
+    )
 
-    # ---------------------------------------------------
-    # 9. TABEL DETAIL & DOWNLOAD EXCEL (TANPA CSV)
-    # ---------------------------------------------------
-    st.subheader("📋 Tabel Detail Kendaraan")
-    st.info("💡 **Tips:** Klik judul kolom pada tabel untuk mengurutkan (sort) data secara instan.")
-    
-    kolom_tampilan = [c for c in [
-        'no_polisi', 'nama_pemilik_terakhir', 'pemilik_jenis', 'nama_samsat', 'nama_cabang', 
-        'kode_golongan', 'kode_jenis_kendaraan_deskripsi', 'tgl_mati_yad', 'nomor_hp', 
-        'kelompok_selisih_hari_tunggakan', 'status_tindak_lanjut', 'status_bayar', 'prioritas'
-    ] if c in df_filtered.columns]
-    
-    st.dataframe(df_filtered[kolom_tampilan], use_container_width=True)
-    
-    st.markdown("### 📥 Download Hasil Filter Data")
-    
-    # Menghapus blok kode CSV dan memusatkan tombol Excel
-    try:
-        buffer = io.BytesIO()
-        with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
-            df_filtered.to_excel(writer, index=False, sheet_name='Data_Tunggakan')
-        
-        st.download_button(
-            label="📊 Download File Excel (.xlsx)",
-            data=buffer.getvalue(),
-            file_name="Hasil_Filter_Tunggakan.xlsx",
-            mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True # Membuat tombol lebar
+    # Tabel Ringkasan Matriks Potensi & Kutipan per Wilayah (Gampong / Kecamatan)
+    if not df_filtered.empty:
+        df_filtered['Potensi_Terkutip_Rp'] = df_filtered['nominal_rupiah'].where(cond_lunas, 0.0) if 'status_bayar' in df_filtered.columns else 0.0
+        df_filtered['Potensi_Belum_Terkutip_Rp'] = df_filtered['nominal_rupiah'].where(cond_blm_lunas, 0.0) if 'status_bayar' in df_filtered.columns else 0.0
+        df_filtered['Unit_Lunas'] = cond_lunas.astype(int) if 'status_bayar' in df_filtered.columns else 0
+
+        group_cols = ['Kecamatan_Fix', 'Desa_Kelurahan']
+        agg_desa = (
+            df_filtered.groupby(group_cols)
+            .agg(
+                Total_Unit=('no_polisi', 'count'),
+                Unit_Terkutip=('Unit_Lunas', 'sum'),
+                Total_Potensi=('nominal_rupiah', 'sum'),
+                Potensi_Terkutip=('Potensi_Terkutip_Rp', 'sum'),
+                Sisa_Belum_Terkutip=('Potensi_Belum_Terkutip_Rp', 'sum'),
+                Daftar_Nopol=('no_polisi', lambda x: ', '.join(sorted(x.dropna().astype(str).unique())))
+            )
+            .reset_index()
+            .sort_values(by='Sisa_Belum_Terkutip', ascending=False)
         )
-    except Exception:
-        st.warning("⚠️ Pustaka 'openpyxl' diperlukan untuk ekspor Excel. Pastikan openpyxl ada di file requirements.txt Anda.")
+        agg_desa['Persen_Terkutip'] = (
+            (agg_desa['Potensi_Terkutip'] / agg_desa['Total_Potensi'] * 100)
+            .fillna(0.0)
+        )
+        agg_desa.rename(columns={'Kecamatan_Fix': 'Kecamatan'}, inplace=True)
+
+        st.markdown("##### 📊 Tabel Matriks Potensi & Realisasi Terkutip per Gampong / Desa")
+        st.dataframe(
+            agg_desa[[
+                'Kecamatan', 'Desa_Kelurahan', 'Total_Unit', 'Unit_Terkutip',
+                'Total_Potensi', 'Potensi_Terkutip', 'Sisa_Belum_Terkutip', 'Persen_Terkutip'
+            ]].style.format({
+                "Total_Potensi": "Rp {:,.0f}",
+                "Potensi_Terkutip": "Rp {:,.0f}",
+                "Sisa_Belum_Terkutip": "Rp {:,.0f}",
+                "Persen_Terkutip": "{:.1f}%"
+            }),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        st.markdown("---")
+
+        # ---------------------------------------------------
+        # 7. VISUALISASI GRAFIK POTENSI VS TERKUTIP
+        # ---------------------------------------------------
+        st.subheader("📈 Grafik Perbandingan Potensi Terkutip vs Sisa Tunggakan (Top 10 Gampong)")
+        top10 = agg_desa.head(10)
+        df_melt = top10.melt(
+            id_vars=['Desa_Kelurahan'],
+            value_vars=['Potensi_Terkutip', 'Sisa_Belum_Terkutip'],
+            var_name='Kategori',
+            value_name='Nominal_Rp'
+        )
+        fig_bar = px.bar(
+            df_melt,
+            x='Nominal_Rp',
+            y='Desa_Kelurahan',
+            color='Kategori',
+            orientation='h',
+            barmode='stack',
+            color_discrete_map={
+                'Potensi_Terkutip': '#2E8B57',
+                'Sisa_Belum_Terkutip': '#D9534F'
+            },
+            labels={'Nominal_Rp': 'Nominal (Rp)', 'Desa_Kelurahan': 'Gampong / Desa'}
+        )
+        fig_bar.update_layout(yaxis={'categoryorder': 'total ascending'})
+        st.plotly_chart(fig_bar, use_container_width=True)
+
+        st.markdown("---")
+
+        # ---------------------------------------------------
+        # 8. TABEL DETAIL KENDARAAN BERDASARKAN NOPOL
+        # ---------------------------------------------------
+        st.subheader("🚘 Daftar Detail Kendaraan Berdasarkan Nopol")
+
+        kolom_tampilan = [c for c in [
+            'no_polisi', 'nama_pemilik_terakhir', 'alamat_pemilik_terakhir',
+            'Desa_Kelurahan', 'Kecamatan_Fix', 'nama_samsat',
+            'kode_jenis_kendaraan_deskripsi', 'tgl_mati_yad', 'nomor_hp',
+            'nominal_rupiah', 'status_bayar'
+        ] if c in df_filtered.columns]
+
+        df_nopol_view = df_filtered[kolom_tampilan].rename(columns={
+            'Kecamatan_Fix': 'Kecamatan',
+            'nominal_rupiah': 'Nominal_Potensi_Rp'
+        })
+        if 'no_polisi' in df_nopol_view.columns:
+            df_nopol_view = df_nopol_view.sort_values(by='no_polisi')
+
+        st.dataframe(
+            df_nopol_view.style.format({"Nominal_Potensi_Rp": "Rp {:,.0f}"}),
+            use_container_width=True,
+            hide_index=True
+        )
+
+        # ---------------------------------------------------
+        # 9. DOWNLOAD FILE EXCEL (.XLSX) & CSV (.CSV)
+        # ---------------------------------------------------
+        st.markdown("---")
+        st.markdown("### 📥 Cetak / Download Laporan Excel per Nopol & Matriks Potensi")
+        dl1, dl2 = st.columns(2)
+        nama_file_bersih = label_judul.replace(' ', '_').replace('/', '_')
+
+        with dl1:
+            try:
+                buffer = io.BytesIO()
+                with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
+                    # Sheet 1: Daftar Detail per Nopol
+                    df_nopol_view.to_excel(writer, index=False, sheet_name='Daftar_Per_Nopol')
+                    # Sheet 2: Matriks Potensi & Realisasi Terkutip per Gampong
+                    agg_desa.to_excel(writer, index=False, sheet_name='Matriks_Potensi_Gampong')
+                    # Sheet 3: Ringkasan Target Manual vs Realisasi
+                    df_ringkasan_manual = pd.DataFrame([{
+                        'Wilayah_Filter': label_judul,
+                        'Target_Potensi_Manual_Rp': target_manual,
+                        'Total_Potensi_Data_Rp': total_potensi_data,
+                        'Potensi_Sudah_Terkutip_Rp': potensi_terkutip,
+                        'Sisa_Belum_Terkutip_Rp': potensi_belum_terkutip,
+                        'Persentase_Terkutip_Dari_Data': round(persen_terkutip, 2),
+                        'Persentase_Capaian_Target_Manual': round(persen_capaian_manual, 2)
+                    }])
+                    df_ringkasan_manual.to_excel(writer, index=False, sheet_name='Ringkasan_Target_Manual')
+
+                st.download_button(
+                    label="📊 Download Excel Lengkap (.xlsx)",
+                    data=buffer.getvalue(),
+                    file_name=f"Potensi_dan_Nopol_{nama_file_bersih}.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                )
+            except Exception as e:
+                st.warning(f"Pustaka 'openpyxl' diperlukan untuk ekspor Excel. Detail: {e}")
+
+        with dl2:
+            csv_data = df_nopol_view.to_csv(index=False).encode('utf-8')
+            st.download_button(
+                label="📄 Download CSV Daftar Nopol (.csv)",
+                data=csv_data,
+                file_name=f"Data_Nopol_{nama_file_bersih}.csv",
+                mime="text/csv"
+            )
+    else:
+        st.warning("Tidak ada data kendaraan/Nopol yang sesuai dengan kombinasi filter yang dipilih.")
 
 # ---------------------------------------------------
 # 10. COPYRIGHT FOOTER
