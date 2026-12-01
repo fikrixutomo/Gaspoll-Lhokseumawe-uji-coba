@@ -13,6 +13,9 @@ st.set_page_config(
     layout="wide"
 )
 
+def fmt_titik(angka):
+    return f"{int(round(angka)):,}".replace(",", ".")
+
 # ---------------------------------------------------
 # 2. PEMUATAN DATA AMAN DENGAN KOMPRESI MEMORI (ANTI-CRASH)
 # ---------------------------------------------------
@@ -168,7 +171,7 @@ else:
         df_filtered = df_filtered[cond_plat | cond_nama]
 
     # ---------------------------------------------------
-    # 6. RINGKASAN METRIK
+    # 6. RINGKASAN METRIK (FORMAT RIBUAN TITIK)
     # ---------------------------------------------------
     total_kendaraan = len(df_filtered)
 
@@ -222,31 +225,31 @@ else:
     st.subheader(f"📊 Ringkasan Indikator Utama ({selected_cabang})")
     
     c1, c2, c3, c4, c5, c6 = st.columns(6)
-    c1.metric("Total Kendaraan", f"{total_kendaraan:,} Unit")
-    c2.metric("Sudah di TL", f"{total_sdh_tl:,} Unit", f"{persen_sdh_tl:.1f}%")
-    c3.metric("Belum di TL", f"{total_blm_tl:,} Unit", f"{persen_blm_tl:.1f}%", delta_color="inverse")
+    c1.metric("Total Kendaraan", f"{fmt_titik(total_kendaraan)} Unit")
+    c2.metric("Sudah di TL", f"{fmt_titik(total_sdh_tl)} Unit", f"{persen_sdh_tl:.1f}%")
+    c3.metric("Belum di TL", f"{fmt_titik(total_blm_tl)} Unit", f"{persen_blm_tl:.1f}%", delta_color="inverse")
     c4.metric("Conversion Rate", f"{conversion_rate:.1f}%")
     c5.metric("Coverage Rate", f"{coverage_rate:.1f}%")
     c6.metric("Efektivitas TL", f"{efektivitas_tl:.1f}%") 
 
     # Tambahan Baris Indikator Nominal Potensi & Sudah Terkutip
     p1, p2, p3 = st.columns(3)
-    p1.metric("Total Nominal Potensi", f"Rp {total_nominal_potensi:,.0f}")
-    p2.metric("Nominal Sudah Terkutip (Lunas)", f"Rp {nominal_terkutip:,.0f}", f"{persen_nominal_terkutip:.1f}% Terkutip")
-    p3.metric("Sisa Potensi Belum Terkutip", f"Rp {sisa_nominal_potensi:,.0f}", delta_color="inverse")
+    p1.metric("Total Nominal Potensi", f"Rp {fmt_titik(total_nominal_potensi)}")
+    p2.metric("Nominal Sudah Terkutip (Lunas)", f"Rp {fmt_titik(nominal_terkutip)}", f"{persen_nominal_terkutip:.1f}% Terkutip")
+    p3.metric("Sisa Potensi Belum Terkutip", f"Rp {fmt_titik(sisa_nominal_potensi)}", delta_color="inverse")
 
     st.markdown("---")
 
     st.subheader("📌 Analisis Pembayaran & Status Tindak Lanjut")
     m1, m2, m3, m4, m5 = st.columns(5)
-    m1.metric("Kendaraan Lunas", f"{jml_lunas:,} Unit", f"{persen_lunas:.1f}%")
-    m2.metric("Kendaraan Belum Lunas", f"{jml_belum_lunas:,} Unit", f"{persen_belum_lunas:.1f}%", delta_color="inverse")
-    m3.metric("Lunas Sudah TL", f"{jml_lunas_sdh_tl:,} Unit") 
-    m4.metric("Lunas Belum TL", f"{jml_lunas_blm_tl:,} Unit")
-    m5.metric("Belum Lunas Sudah TL", f"{jml_blm_lunas_sdh_tl:,} Unit")
+    m1.metric("Kendaraan Lunas", f"{fmt_titik(jml_lunas)} Unit", f"{persen_lunas:.1f}%")
+    m2.metric("Kendaraan Belum Lunas", f"{fmt_titik(jml_belum_lunas)} Unit", f"{persen_belum_lunas:.1f}%", delta_color="inverse")
+    m3.metric("Lunas Sudah TL", f"{fmt_titik(jml_lunas_sdh_tl)} Unit") 
+    m4.metric("Lunas Belum TL", f"{fmt_titik(jml_lunas_blm_tl)} Unit")
+    m5.metric("Belum Lunas Sudah TL", f"{fmt_titik(jml_blm_lunas_sdh_tl)} Unit")
 
     if jml_blm_lunas_blm_tl > 0:
-        st.warning(f"⚠️ **Beban Kerja:** Terdapat **{jml_blm_lunas_blm_tl:,} Unit** kendaraan belum lunas & belum ditindaklanjuti.")
+        st.warning(f"⚠️ **Beban Kerja:** Terdapat **{fmt_titik(jml_blm_lunas_blm_tl)} Unit** kendaraan belum lunas & belum ditindaklanjuti.")
 
     st.markdown("---")
 
@@ -263,6 +266,7 @@ else:
         if not df_filtered.empty and gol_col:
             df_gol = df_filtered[gol_col].value_counts().reset_index()
             df_gol.columns = ['Golongan', 'Jumlah Unit']
+            df_gol['Jumlah Unit'] = df_gol['Jumlah Unit'].apply(fmt_titik)
             st.dataframe(df_gol, use_container_width=True, hide_index=True)
         else:
             st.info("Data golongan tidak tersedia.")
@@ -272,6 +276,7 @@ else:
         if not df_filtered.empty and 'pemilik_jenis' in df_filtered.columns:
             df_pemilik = df_filtered['pemilik_jenis'].value_counts().reset_index()
             df_pemilik.columns = ['Jenis Pemilik', 'Jumlah Unit']
+            df_pemilik['Jumlah Unit'] = df_pemilik['Jumlah Unit'].apply(fmt_titik)
             st.dataframe(df_pemilik, use_container_width=True, hide_index=True)
         else:
             st.info("Data jenis pemilik tidak tersedia.")
@@ -340,7 +345,6 @@ else:
     
     st.markdown("### 📥 Download Hasil Filter Data")
     
-    # Menghapus blok kode CSV dan memusatkan tombol Excel
     try:
         buffer = io.BytesIO()
         with pd.ExcelWriter(buffer, engine='openpyxl') as writer:
@@ -351,7 +355,7 @@ else:
             data=buffer.getvalue(),
             file_name="Hasil_Filter_Tunggakan.xlsx",
             mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-            use_container_width=True # Membuat tombol lebar
+            use_container_width=True
         )
     except Exception:
         st.warning("⚠️ Pustaka 'openpyxl' diperlukan untuk ekspor Excel. Pastikan openpyxl ada di file requirements.txt Anda.")
