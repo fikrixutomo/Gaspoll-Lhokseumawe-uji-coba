@@ -77,7 +77,7 @@ col_logo, col_title = st.columns([1, 8])
 with col_logo:
     st.markdown("<h1>🚗</h1>", unsafe_allow_html=True)
 with col_title:
-    st.title("Dashboard Analisis GASPOLL — ACEH")
+    st.title("Dashboard Analisis GASPOLL — JRLX")
 
 st.markdown("---")
 
